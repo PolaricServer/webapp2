@@ -31,7 +31,7 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
     constructor ()
     {
         super();
-        this.classname = "tracking.Maibox";
+        this.classname = "tracking.Mailbox";
         this.notifier = CONFIG.notifier;
         var t = this;
         t.server = CONFIG.server;
@@ -40,6 +40,7 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
         t.msglist = [];
         t.users = [];
         t.uvisible = false;
+        t.tries = 0;
 
         /* List of available (logged-in) users */
         t.showUsers = {
@@ -117,7 +118,7 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
             }
         };
 
-        t.getMsgs();
+        setTimeout(()=>t.getMsgs(), 800);
         t.resizeObserve( ()=>t.addScroll(true) );
         setInterval(()=>getUsers(), 120000);
 
@@ -154,7 +155,10 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
             t.server.GET("loginusers", "", x => {
                 t.users = GETJSON(x);
                 m.redraw();
-                setTimeout(()=>t.addScroll(true), 200);
+                setTimeout(()=> { 
+                    m.redraw();
+                    t.addScroll(true);
+                }, 300);
             } );
         }
 
@@ -171,9 +175,9 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
             t.server.POST("mailbox", JSON.stringify(msg),
                 x => {
                     console.log("Sent message to: "+msg.to);
+                    if (!t.server.psConnected())
+                        t.getMsgs();
                     t.msg("");
-                    m.redraw();
-                    t.addScroll(true);
                 },
                 x => {
                     console.log("Send message -> "+x.status+": "+x.statusText +
@@ -193,6 +197,8 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
         this.server.DELETE("mailbox/"+id,
             x => {
                 console.log("Remove message: "+id);
+                if (!this.server.psConnected())
+                    this.getMsgs();
             },
             x => {
                 console.log("Remove message -> "+x.status+": "+x.statusText +
@@ -210,6 +216,8 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
         if (userid == null)
             return;
         this.server.GET("mailbox", "", x => {
+            this.msglist = [];
+            m.redraw();
             this.msglist = GETJSON(x);
             m.redraw();
             this.addScroll(true);
@@ -244,33 +252,36 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
 
 
     onActivate() {
-        this.resizable = false; 
-        console.assert(this.server.authOk, "Connection to server not established");
+        this.tries++;    
+        const t = this;
+        if (!t.server.psConnected() && t.tries <= 4) {
+            setTimeout(()=>t.onActivate(), 3000);
+            return;
+        }
+        
+        t.resizable = false; 
+        console.assert(t.server.authOk, "Connection to server not established");
        /*
         * Subscribe to notifications from server using the pubsub service:
         * Related to user (if logged in).
         */
-        this.pscli1 = this.server.pubsub.subscribe("messages:" + this.server.auth.userid,
+        t.pscli1 = t.server.pubsub.subscribe("messages:" + t.server.auth.userid,
             x => {
-                this.msglist.push(x);
-                m.redraw();
-                setTimeout(()=> this.addScroll(true), 500);
+                t.getMsgs();
             }
         );
-        this.pscli2 = this.server.pubsub.subscribe("msgstatus:" + this.server.auth.userid,
+        t.pscli2 = t.server.pubsub.subscribe("msgstatus:" + t.server.auth.userid,
             x => {
-                this.setStatus(x);
+                t.setStatus(x);
                 m.redraw();
             }
         );
-        this.pscli3 = this.server.pubsub.subscribe("msgdelete:" + this.server.auth.userid,
+        t.pscli3 = t.server.pubsub.subscribe("msgdelete:" + t.server.auth.userid,
             x => {
-                this.msglist = [];
-                m.redraw();
-                this.getMsgs();
+                t.getMsgs();
             }
         );
-        this.getMsgs();
+        t.getMsgs();
     }
 
 

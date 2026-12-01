@@ -158,8 +158,9 @@ pol.tracking.PubSub = class {
 
 
     isConnected() {
-        return (this.websocket != null
-            && this.websocket.readyState === Websocket.OPEN);
+        if (this.websocket==null)
+            return false;
+        return (this.websocket.readyState === WebSocket.OPEN);
     }
 
     /**

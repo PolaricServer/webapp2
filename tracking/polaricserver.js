@@ -217,6 +217,11 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
     }
 
 
+    
+    psConnected() {
+        return (this.pubsub != null && this.pubsub.isConnected() && this.authOk)
+    }
+    
 
     isAuth() {
         return (this.key != null && this.authOk);

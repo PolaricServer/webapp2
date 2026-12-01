@@ -108,8 +108,9 @@ div#mailbox {width: 29em}
 #mailbox td.out {background: #edd}
 #mailbox td.out:hover {background: #fea}
 #mailbox td div {padding-bottom: 0.3em}
-#mailbox textarea#msg {font-family: sans-serif; font-size: 95%; width: 22em; resize: none}
-       
+#mailbox textarea#msg {font-family: sans-serif; font-size: 95%; width: 22em; resize: none}       
+#mailbox table{width: 100%}
+
 #bullboard div {max-width: 52em}
 #bullboard h4 {margin-bottom: 0.3em; margin-top: 0.6em}
 #bullboard .content>table>tr  {background: #eed; border: 2px solid #778; vertical-align: top; font-size: 1.1em}
@@ -391,3 +392,5 @@ span.passcode {border: 1px red solid; padding: 2px }
 #tagpresets span {display: inline-block; margin-top: -0.2em}
 
 #trailresult th {font-size: 80%}
+
+
