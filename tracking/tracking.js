@@ -188,9 +188,12 @@ pol.tracking.Tracking = class {
 
         /* Called when (Web socket) connection to server is opened. */
         t.producer.onopen = function() {
+            /* This is called each time the connection is (re)opened */
+            if (!t.ready) {
+                CONFIG.mb.map.on('movestart', onMoveStart);
+                CONFIG.mb.map.on('moveend', onMoveEnd);
+            }
             t.ready = true;
-            CONFIG.mb.map.on('movestart', onMoveStart);
-            CONFIG.mb.map.on('moveend', onMoveEnd);
 
             /* Subscribe to updates from server */
             if (t.filter != null)
@@ -249,8 +252,7 @@ pol.tracking.Tracking = class {
 
 
     reconnect() {
-        this.producer.close();
-        setTimeout(()=>this.producer.open(), 1500);
+        this.producer.reconnect();
     }
 
 

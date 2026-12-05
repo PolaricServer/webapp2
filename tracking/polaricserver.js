@@ -342,9 +342,11 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
                 this.authOk = true;
                 this.hasDb = this.hasService('database');
 
-                /* Close the pubsub channel to get a new which is authenticated
+                /* Replace the pubsub channel with a new which is authenticated.
+                 * This is done immediately and is safe even if the first
+                 * connection is not established yet.
                  */
-                this.pubsub.close();
+                this.pubsub.reconnect();
                 this.doAuthCb();
                 if (this.logincb != null)
                     this.logincb();
@@ -354,7 +356,7 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
 
             (xhr, st, err) => {
                 if (this.authOk) {
-                    this.pubsub.close();
+                    this.pubsub.reconnect();
                     this.authOk = false;
                     this.doAuthCb();
                     if (this.logoutcb != null)

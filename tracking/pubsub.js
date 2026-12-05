@@ -37,6 +37,10 @@ pol.tracking.PubSub = class {
         t.firstopen = true;
         t.closed = false;
         t.kalive = null;
+        t.websocket = null;
+        t.attempt = 0;
+            /* Identifies the latest connection attempt. Used to discard attempts that
+             * have been superseded by a newer one (see open() and reconnect()) */
 
         t.onopen = null;
         t.onclose = null;
@@ -55,20 +59,34 @@ pol.tracking.PubSub = class {
     }
 
 
+    /**
+     * Start a new connection attempt. Any existing socket and any attempt still
+     * in progress is superseded (and silently dropped).
+     */
     open() {
         const t = this;
-        t.retry = -1;
-        let url = t.server.wsurl;
+        if (t.closed)
+            return;
 
+        const attempt = ++t.attempt;
+        t.retry = -1;
+        t.detach();
+
+        let url = t.server.wsurl;
         url += 'notify';
         console.log("Opening Websocket. URL: "+url);
-        CONFIG.server.genAuthString(null).then( x => {
-            if (t.closed)
+
+        t.server.genAuthString(null).then( x => {
+            /* Stopped, or superseded by a newer attempt (see reconnect()) */
+            if (t.closed || attempt != t.attempt)
                 return;
-            t.websocket = new WebSocket(url+(x==null ? "" : "?"+x));
+
+            const ws = new WebSocket(url+(x==null ? "" : "?"+x));
+            t.websocket = ws;
+            let ended = false;
 
             /* Socket connected handler */
-            t.websocket.onopen = function() {
+            ws.onopen = function() {
                 console.log("Connected to server (for notify service).");
                 $("#warnmode").addClass("warn_hidden");
                 if (t.onopen != null && t.firstopen)
@@ -78,12 +96,12 @@ pol.tracking.PubSub = class {
                 t.retry = -1;  t.cretry = 0;
                 if (t.kalive!=null)
                     clearInterval(t.kalive);
-                t.kalive = setInterval(()=> t.websocket.send("****"), 120000);
+                t.kalive = setInterval(()=> t.send("****"), 120000);
             };
 
 
             /* Incoming message on socket */
-            t.websocket.onmessage = function(evt) {
+            ws.onmessage = function(evt) {
                 const slc = evt.data.indexOf(",");
                 const txt1 = evt.data.slice(0,slc);
                 const txt2 = evt.data.slice(slc+1);
@@ -97,32 +115,46 @@ pol.tracking.PubSub = class {
 
 
             /* Socket close handler. Retry connection. */
-            t.websocket.onclose = function(evt) {
-                clearInterval(t.kalive);
-                if (t.closed) {
+            ws.onclose = function(evt) {
+                if (t.closed)
                     console.log("Connection closed");
-                    return;
-                }
                 else
                     console.log("Lost connection to server (pubsub): ", evt.code, evt.reason);
+                connectionLost(evt.code==1000);
+            }
+
+
+            /** Socket error handler */
+            ws.onerror = function(evt) {
+                console.log("Server connection error (pubsub)");
+                connectionLost(false);
+            };
+
+
+            /*
+             * A failed connection normally gives both an error and a close event.
+             * Handle only the first one, otherwise the backoff is counted twice.
+             */
+            function connectionLost(normal) {
+                if (ended)
+                    return;
+                ended = true;
+                clearInterval(t.kalive);
+                if (t.closed)
+                    return;
 
                 closeHandler();
-                if (evt.code==1000)
+                if (normal)
                     normalRetry();
                 else
                     errorRetry();
             }
 
-
-            /** Socket error handler */
-            t.websocket.onerror = function(evt) {
-                console.log("Server connection error (pubsub)");
-                if (t.closed)
-                    return;
-                clearInterval(t.kalive);
-                errorRetry();
-                closeHandler();
-            };
+        }).catch( e => {
+            if (t.closed || attempt != t.attempt)
+                return;
+            console.error("Cannot open websocket (pubsub): ", e);
+            errorRetry();
         });
 
 
@@ -138,15 +170,52 @@ pol.tracking.PubSub = class {
 
 
         function errorRetry() {
-            t.retry = (t.cretry==0 ? 2 : t.retry * 2);
-            if (t.cretry < 10)
+            if (t.cretry < 10) {
+                t.retry = Math.pow(2, t.cretry+1);  // 2, 4, 8, ...
                 t.cretry++;
+            }
             else {
                 console.log("Giving up connecting (pubsub)");
                 t.retry = -1; // GIVE UP after 10 attempts
             }
         }
 
+    }
+
+
+    /**
+     * Drop the current socket (if any) without triggering any retry handling.
+     * This is safe also if the socket is still connecting.
+     */
+    detach() {
+        const t = this;
+        clearInterval(t.kalive);
+        t.kalive = null;
+        const ws = t.websocket;
+        t.websocket = null;
+        if (ws == null)
+            return;
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+            ws.close();
+    }
+
+
+    /**
+     * Replace the connection with a new one right away, using the current
+     * authentication. Subscriptions are restored when the new connection is open.
+     * This works whatever state the current connection is in (even if it has
+     * not been established yet) and does not use the retry delay.
+     */
+    reconnect() {
+        const t = this;
+        if (t.closed)
+            return;
+        const had = (t.websocket != null);
+        t.cretry = 0;
+        t.open();
+        if (had && t.onclose != null)
+            t.onclose();
     }
 
 
@@ -167,10 +236,11 @@ pol.tracking.PubSub = class {
     }
 
     /**
-     * Close it
+     * Close it. The connection is restored by the retry mechanism. See also reconnect().
      */
     close() {
-        this.websocket.close();
+        if (this.websocket != null)
+            this.websocket.close();
     }
 
 
@@ -186,12 +256,25 @@ pol.tracking.PubSub = class {
     }
 
 
+    /**
+     * Send a text on the websocket. Returns false if the connection is not open.
+     */
+    send(txt) {
+        const ws = this.websocket;
+        if (ws == null || ws.readyState !== WebSocket.OPEN)
+            return false;
+        ws.send(txt);
+        return true;
+    }
+
+
 
     /**
      * Send a raw text to a room (through the websocket connection)
      */
     putText(room, txt) {
-        this.websocket.send('PUT,' + room + ","+ txt);
+        if (!this.send('PUT,' + room + ","+ txt))
+            console.log("Pubsub not connected. Message to room not sent: "+room);
     }
 
 
@@ -207,7 +290,8 @@ pol.tracking.PubSub = class {
 
     restoreSubs() {
         for (const rm of Object.keys(this.rooms))
-            this.websocket.send('SUBSCRIBE,' + rm);
+            if (this.rooms[rm] != null)
+                this.send('SUBSCRIBE,' + rm);
     }
 
 
@@ -223,7 +307,8 @@ pol.tracking.PubSub = class {
         console.assert(c!=null, "Client is null" );
         if (!this.rooms[room] || this.rooms[room] == null) {
             this.rooms[room] = new Array();
-            this.websocket.send('SUBSCRIBE,' + room);
+            this.send('SUBSCRIBE,' + room);
+                /* If not connected yet, subscriptions are restored when it is */
         }
         this.rooms[room].push({cb:c, json:!text});
         this.suspend = false;
@@ -252,7 +337,7 @@ pol.tracking.PubSub = class {
         /* if only one subscriber, set list to null and unsubscribe on server */
         if (clients.length == 1) {
             this.rooms[room] = null;
-            this.websocket.send('UNSUBSCRIBE,' + room);
+            this.send('UNSUBSCRIBE,' + room);
         }
         else for (let i in clients)
             if (clients[i].cb == c)
