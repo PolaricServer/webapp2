@@ -41,6 +41,9 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
         t.users = [];
         t.uvisible = false;
         t.tries = 0;
+        t.retryTimer = null;
+        t.subUser = null;
+        t.pscli1 = t.pscli2 = t.pscli3 = null;
 
         /* List of available (logged-in) users */
         t.showUsers = {
@@ -119,8 +122,12 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
         };
 
         setTimeout(()=>t.getMsgs(), 800);
-        t.resizeObserve( ()=>t.addScroll(true) );
-        setInterval(()=>getUsers(), 120000);
+
+        /* Refresh list of users, but only if it is actually shown */
+        setInterval(()=> {
+            if (t.active && t.uvisible)
+                getUsers();
+        }, 120000);
 
 
         /*
@@ -149,7 +156,7 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
 
         function getUsers() {
             const userid = t.server.auth.userid;
-            if (userid == null)
+            if (!userid)
                 return;
 
             t.server.GET("loginusers", "", x => {
@@ -212,8 +219,7 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
     /* Get list of messages from server */
     getMsgs() {
         const userid = this.server.auth.userid;
-        console.assert(userid && userid!=null, "userid is undefined");
-        if (userid == null)
+        if (!userid)
             return;
         this.server.GET("mailbox", "", x => {
             this.msglist = [];
@@ -252,31 +258,48 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
 
 
     onActivate() {
-        this.tries++;    
+        this.tries = 0;
+        this.resizable = false;
+        this.resizeObserve( ()=>this.addScroll(true) );
+        this.connect();
+    }
+
+
+    /*
+     * Subscribe to notifications from the server using the pubsub service.
+     * If the pubsub connection is not ready yet, wait a bit and try again.
+     */
+    connect() {
         const t = this;
-        if (!t.server.psConnected() && t.tries <= 4) {
-            setTimeout(()=>t.onActivate(), 3000);
+        clearTimeout(t.retryTimer);
+        t.retryTimer = null;
+
+        if (!t.server.psConnected()) {
+            if (++t.tries <= 4)
+                t.retryTimer = setTimeout(()=>t.connect(), 3000);
+            else
+                t.getMsgs();  /* No pubsub: Messages are updated explicitly */
             return;
         }
-        
-        t.resizable = false; 
+
         console.assert(t.server.authOk, "Connection to server not established");
        /*
-        * Subscribe to notifications from server using the pubsub service:
         * Related to user (if logged in).
         */
-        t.pscli1 = t.server.pubsub.subscribe("messages:" + t.server.auth.userid,
+        t.unsubscribe();
+        t.subUser = t.server.auth.userid;
+        t.pscli1 = t.server.pubsub.subscribe("messages:" + t.subUser,
             x => {
                 t.getMsgs();
             }
         );
-        t.pscli2 = t.server.pubsub.subscribe("msgstatus:" + t.server.auth.userid,
+        t.pscli2 = t.server.pubsub.subscribe("msgstatus:" + t.subUser,
             x => {
                 t.setStatus(x);
                 m.redraw();
             }
         );
-        t.pscli3 = t.server.pubsub.subscribe("msgdelete:" + t.server.auth.userid,
+        t.pscli3 = t.server.pubsub.subscribe("msgdelete:" + t.subUser,
             x => {
                 t.getMsgs();
             }
@@ -285,14 +308,26 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
     }
 
 
+    /* Unsubscribe from the rooms that we actually subscribed to */
+    unsubscribe() {
+        const ps = this.server.pubsub;
+        if (ps != null) {
+            if (this.pscli1 != null)
+                ps.unsubscribe("messages:" + this.subUser, this.pscli1);
+            if (this.pscli2 != null)
+                ps.unsubscribe("msgstatus:" + this.subUser, this.pscli2);
+            if (this.pscli3 != null)
+                ps.unsubscribe("msgdelete:" + this.subUser, this.pscli3);
+        }
+        this.pscli1 = this.pscli2 = this.pscli3 = null;
+    }
+
+
     onclose() {
-        if (this.pscli1 != null)
-            this.server.pubsub.unsubscribe("messages:" + this.server.auth.userid, this.pscli1);
-        if (this.pscli2 != null)
-            this.server.pubsub.unsubscribe("msgstatus:" + this.server.auth.userid, this.pscli2);
-        if (this.pscli3 != null)
-            this.server.pubsub.unsubscribe("msgdelete:" + this.server.auth.userid, this.pscli3);
-        this.pscli1=this.pscli2=this.pscli3=null;
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+        this.unsubscribe();
+        this.uvisible = false;  /* The user list is hidden when popup is reopened */
         super.onclose();
     }
 
