@@ -57,6 +57,7 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
         t.temp_role = null;
         t.key = null;
         t.authOk = false;
+        t.usingAlt = false;
         t.authCallbacks =  [];
         t.startcb = null;
         t.stopcb = null;
@@ -159,6 +160,7 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
          * This is still somewhat vulnerable to CSS attacks
          */
         await CONFIG.remove("api.key");
+        this.temp_role = null;
         if (this.mobile) {
             await CONFIG.store("api.key", secret);
             await CONFIG.store("api.userid", userid);
@@ -214,6 +216,7 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
     removeKey() {
         CONFIG.remove("api.key");
         this.key = null;
+        this.temp_role = null;
     }
 
 
@@ -248,9 +251,7 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
 
     /* Remove logout callback. Use id returned from addAuthCb */
     removeAuthCb(cbid) {
-        for (const i in this.authCallbacks)
-            if (this.authCallbacks[i].cbid==cbid)
-                this.authCallbacks.slice(i);
+        this.authCallbacks = this.authCallbacks.filter( x => x.cbid != cbid );
     }
 
     /**
@@ -300,19 +301,20 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
      * Services can be provided by plugins.
      */
     hasService(service) {
-        for (const x of this.auth.services)
-            if (x===service) return true;
-        return false;
+        const services = this.auth.services;
+        return Array.isArray(services) && services.includes(service);
     }
 
 
     async setAltServer() {
         const ahost = await CONFIG.get('alt_server');
-        if (ahost == null)
+        if (ahost == null || this.usingAlt)
             return;
-        this.pubsub.close();
-        CONFIG.tracks.close();
-        this.stop();
+        this.usingAlt = true;
+
+        /* Stop (not just close) the pubsub channel, otherwise it will reconnect */
+        this.pubsub.stop();
+        this.stop();   // Closes the tracking layer through the stop callback
         this.init(true);
     }
 
@@ -320,7 +322,7 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
     async checkLoad() {
         const maxcli = await CONFIG.get('max_clients');
 
-        if (maxcli != null && this.auth.nclients > maxcli)
+        if (!this.usingAlt && maxcli != null && this.auth.nclients > maxcli)
             this.setAltServer();
     }
 
@@ -385,7 +387,11 @@ pol.tracking.PolaricServer = class extends pol.core.Server {
     /* Callback functions to be notified of logout or login*/
     doAuthCb() {
         for (const x of this.authCallbacks)
-            x.func();
+            try {
+                x.func();
+            } catch (e) {
+                console.error("Error in auth callback: ", e);
+            }
     }
 
 

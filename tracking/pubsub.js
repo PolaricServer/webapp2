@@ -35,6 +35,7 @@ pol.tracking.PubSub = class {
         t.retry = -1;
         t.cretry = 0;
         t.firstopen = true;
+        t.closed = false;
         t.kalive = null;
 
         t.onopen = null;
@@ -45,7 +46,7 @@ pol.tracking.PubSub = class {
 
         t.open();
 
-        setInterval ( ()=> {
+        t.timer = setInterval ( ()=> {
             if (t.retry==0)
                 t.open();
             else if (t.retry > 0)
@@ -62,6 +63,8 @@ pol.tracking.PubSub = class {
         url += 'notify';
         console.log("Opening Websocket. URL: "+url);
         CONFIG.server.genAuthString(null).then( x => {
+            if (t.closed)
+                return;
             t.websocket = new WebSocket(url+(x==null ? "" : "?"+x));
 
             /* Socket connected handler */
@@ -168,6 +171,18 @@ pol.tracking.PubSub = class {
      */
     close() {
         this.websocket.close();
+    }
+
+
+    /**
+     * Close it permanently. Unlike close(), no attempt is made to reconnect.
+     */
+    stop() {
+        this.closed = true;
+        clearInterval(this.timer);
+        clearInterval(this.kalive);
+        if (this.websocket != null)
+            this.websocket.close();
     }
 
 
