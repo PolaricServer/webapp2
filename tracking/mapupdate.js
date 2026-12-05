@@ -36,9 +36,14 @@ pol.tracking.MapUpdate = class {
         t.server = server;
         t.kalive = null;
         t.closed = false;
+        t.websocket = null;
+        t.attempt = 0;
+            /* Identifies the latest connection attempt. Used to discard attempts that
+             * have been superseded by a newer one (see open() and reconnect()) */
 
         t.firstopen = true;
         t.onopen = null;
+        t.onclose = null;
         t.subscriber = null;
         /* Should be a (callback function).
          * We may have an array of subscribers instead?
@@ -46,7 +51,7 @@ pol.tracking.MapUpdate = class {
 
         t.open();
 
-        setInterval ( ()=> {
+        t.timer = setInterval ( ()=> {
             if (t.retry==0)
                 t.open();
 
@@ -57,23 +62,38 @@ pol.tracking.MapUpdate = class {
 
 
 
+    /**
+     * Start a new connection attempt. Any existing socket and any attempt still
+     * in progress is superseded (and silently dropped).
+     */
     open() {
         const t = this;
-        t.closed = false;
-        t.retry = -1;
-        let url = t.server.wsurl;
+        if (t.closed)
+            return;
 
+        const attempt = ++t.attempt;
+        t.retry = -1;
+        t.detach();
+
+        let url = t.server.wsurl;
         url += 'jmapdata';
         console.log("Opening Websocket. URL: "+url);
-        CONFIG.server.genAuthString(null).then( x => {
-            t.websocket = new WebSocket(url
-               + (CONFIG.server.phone ? "?_MOBILE_" + (x==null ? "" : "&"+x)
-                                      : (x==null ? "" : "?"+x) )
+
+        t.server.genAuthString(null).then( x => {
+            /* Closed, or superseded by a newer attempt (see reconnect()) */
+            if (t.closed || attempt != t.attempt)
+                return;
+
+            const ws = new WebSocket(url
+               + (t.server.phone ? "?_MOBILE_" + (x==null ? "" : "&"+x)
+                                 : (x==null ? "" : "?"+x) )
             );
+            t.websocket = ws;
+            let ended = false;
 
 
             /* Socket connected handler */
-            t.websocket.onopen = function() {
+            ws.onopen = function() {
                 console.log("Connected to server (for tracking overlay).");
                 $("#warnmode").addClass("warn_hidden");
                 if (t.onopen != null )
@@ -83,14 +103,12 @@ pol.tracking.MapUpdate = class {
                 if (t.kalive!=null)
                     clearInterval(t.kalive);
                 t.reportLayer(CONFIG.mb.baseLayerName);
-                t.kalive = setInterval(()=> {
-                    t.websocket.send("****");
-                }, 120000);
+                t.kalive = setInterval(()=> t.send("****"), 120000);
             };
 
 
             /** Incoming message on socket */
-            t.websocket.onmessage = function(evt) {
+            ws.onmessage = function(evt) {
                 if ((!t.suspend) && t.subscriber != null) {
                     try {
                         t.subscriber(JSON.parse(evt.data));
@@ -103,31 +121,46 @@ pol.tracking.MapUpdate = class {
 
 
             /* Socket close handler. Retry connection. */
-            t.websocket.onclose = function(evt) {
-                clearInterval(t.kalive);
-                if (t.closed) {
+            ws.onclose = function(evt) {
+                if (t.closed)
                     console.log("Connection closed (for tracking overlay)");
-                    return;
-                }
                 else
                     console.log("Lost connection to server (for tracking overlay): ", evt.code);
+                connectionLost(evt.code==1000);
+            }
+
+
+            /** Socket error handler */
+            ws.onerror = function(evt) {
+                console.log("Server connection error (tracking overlay): ");
+                connectionLost(false);
+            };
+
+
+            /*
+             * A failed connection normally gives both an error and a close event.
+             * Handle only the first one, otherwise the backoff is counted twice.
+             */
+            function connectionLost(normal) {
+                if (ended)
+                    return;
+                ended = true;
+                clearInterval(t.kalive);
+                if (t.closed)
+                    return;
+
                 closeHandler();
-                if (evt.code==1000)
+                if (normal)
                     normalRetry();
                 else
                     errorRetry();
             }
 
-
-            /** Socket error handler */
-            t.websocket.onerror = function(evt) {
-                console.log("Server connection error (tracking overlay): ");
-                if (t.closed)
-                    return;
-                clearInterval(t.kalive);
-                errorRetry();
-                closeHandler();
-            };
+        }).catch( e => {
+            if (t.closed || attempt != t.attempt)
+                return;
+            console.error("Cannot open websocket (tracking overlay): ", e);
+            errorRetry();
         });
 
 
@@ -143,9 +176,10 @@ pol.tracking.MapUpdate = class {
 
 
         function errorRetry() {
-            t.retry = (t.cretry==0 ? 2 : t.retry * 2);
-            if (t.cretry < 10)
+            if (t.cretry < 10) {
+                t.retry = Math.pow(2, t.cretry+1);  // 2, 4, 8, ...
                 t.cretry++;
+            }
             else {
                 console.log("Giving up connecting (tracking overlay)");
                 t.retry = -1; // GIVE UP after 10 attempts
@@ -154,6 +188,37 @@ pol.tracking.MapUpdate = class {
 
     }
 
+
+    /**
+     * Drop the current socket (if any) without triggering any retry handling.
+     * This is safe also if the socket is still connecting.
+     */
+    detach() {
+        const t = this;
+        clearInterval(t.kalive);
+        t.kalive = null;
+        const ws = t.websocket;
+        t.websocket = null;
+        if (ws == null)
+            return;
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+            ws.close();
+    }
+
+
+    /**
+     * Replace the connection with a new one right away, using the current
+     * authentication. This works whatever state the current connection is in
+     * (even if it has not been established yet) and does not use the retry delay.
+     * The onopen callback is called when the new connection is open.
+     */
+    reconnect() {
+        if (this.closed)
+            return;
+        this.cretry = 0;
+        this.open();
+    }
 
 
 
@@ -173,18 +238,33 @@ pol.tracking.MapUpdate = class {
     }
 
     /**
-     * Close the map-updater
+     * Close the map-updater permanently. Unlike reconnect(), no attempt is made
+     * to reconnect and it cannot be reopened.
      */
     close() {
         this.closed = true;
-        this.websocket.close();
+        clearInterval(this.timer);
+        clearInterval(this.kalive);
+        if (this.websocket != null)
+            this.websocket.close();
     }
 
+
+    /**
+     * Send a text on the websocket. Returns false if the connection is not open.
+     */
+    send(txt) {
+        const ws = this.websocket;
+        if (ws == null || ws.readyState !== WebSocket.OPEN)
+            return false;
+        ws.send(txt);
+        return true;
+    }
 
 
     reportLayer(ly) {
         var msg = 'BASELAYER,'+ly;
-        this.websocket.send(msg);
+        this.send(msg);
     }
 
 
@@ -208,7 +288,8 @@ pol.tracking.MapUpdate = class {
             roundDeg(ext[0])+ ',' + roundDeg(bottom)+ ',' + roundDeg(ext[2])+ ',' + roundDeg(top)+ ',' +
             Math.round(scale)  + (keep ? ",true" : ",false") + (tag ? ","+tag : "") ;
 
-        this.websocket.send(msg);
+        this.send(msg);
+            /* If not connected, the onopen callback should subscribe again */
 
 
         function roundDeg(x)
