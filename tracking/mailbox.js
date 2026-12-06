@@ -76,7 +76,7 @@ pol.tracking.Mailbox = class extends pol.core.Widget {
                         m("span.xxsleftlab", "Text:"),
                         m(textInput,
                             { textarea: true, id: "msg", rows: 2, value: t.msg,
-                                maxLength: 128, regex: /.*/i }),
+                                maxLength: 96, regex: /.*/i }),
                        m("img#sendmsg", {src:"images/sendmsg.png",
                                 title:"Send message", onclick:send} ))
                 ]);
