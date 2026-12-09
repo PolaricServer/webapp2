@@ -103,9 +103,7 @@
  * TABLETS
  *****************************************************************************/
 
-@media 
-     (min-device-width: 50em) and (-webkit-min-device-pixel-ratio: 2.0)
-
+@media (min-width: 712px) and (max-width: 1366px) and (min-height: 600px)
 {
     div {font-size: 105%}
     .POPUP {font-size: 1.05em !important}
@@ -120,9 +118,9 @@
    
    .toolbar {
        margin-top: 2px; 
-       height:42px; padding-top: 4px; 
+       height:41px; padding-top: 3px; 
    }
-   .toolbar img {height: 36px; margin-left: 6px }
+   .toolbar img {height: 34px; margin-left: 6px }
    
    #tb_draw, .ui-tooltip {visibility: hidden; width: 0}
    .ol-zoom {top: 75px}
